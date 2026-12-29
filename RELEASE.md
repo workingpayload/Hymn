@@ -1,5 +1,18 @@
 # Release notes
 
+## v5.0.1 — 2026-12-29
+
+More variety on Home, and daily mixes that are actually different from each other.
+
+### Improvements
+- **Daily mixes that don't repeat each other.** Every song now goes into one mix only, and each mix reaches a little further out from the favourite it's built from. The cards no longer share songs or cover art.
+- **More variety on Home.** Recommended for you, Daily discover, "More like …" and From artists you follow now draw on a wider set of your favourites, a different few each day. No two shelves are built from the same song. Listen again picks a different dozen from your most-played each day.
+- **Pull to refresh brings new picks.** Refreshing now moves on to the next set of favourites and artists instead of rebuilding the same page. If you don't refresh, Home stays put for the day.
+
+### Notes
+- The watch app is unchanged; v4.0.0 on the watch works with v5.0.1 on the phone.
+- No database change (still schema v6), so your library carries over untouched.
+
 ## v5.0.0 — 2026-11-25
 
 A brand-new Home, colour from your artwork by default, and smoother scrolling.

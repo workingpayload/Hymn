@@ -32,12 +32,16 @@ object DailyRotation {
      *
      * Wrapping means a pool smaller than [count] still yields everything it has (each item once)
      * rather than a short list padded with repeats.
+     *
+     * [spin] is how many times the listener has asked for something new today (pull-to-refresh).
+     * Each spin moves on by one whole window, so a refresh shows the next slice of the pool rather
+     * than the one already on screen, and spin 0 is the day's usual pick.
      */
-    fun <T> pick(items: List<T>, count: Int, epochDay: Long = today()): List<T> {
+    fun <T> pick(items: List<T>, count: Int, epochDay: Long = today(), spin: Int = 0): List<T> {
         if (items.isEmpty() || count <= 0) return emptyList()
         val size = items.size
         val take = minOf(count, size)
-        val start = offsetFor(epochDay, size)
+        val start = Math.floorMod(offsetFor(epochDay, size).toLong() + spin.toLong() * take, size.toLong()).toInt()
         return List(take) { items[(start + it) % size] }
     }
 

@@ -29,6 +29,11 @@ data class TasteProfile(
     val heavyRotation: List<Song> = emptyList(),
     val knownSongIds: Set<String> = emptySet(),
     val hasHistory: Boolean = false,
+    /**
+     * The listener's best tracks, one per artist, deeper than [seeds]. Shelves rotate their seeds
+     * through this so they don't grow from the same handful of songs every day.
+     */
+    val seedPool: List<Song> = seeds,
 ) {
     val topSeed: Song? get() = seeds.firstOrNull()
     val topArtist: ArtistAffinity? get() = artists.firstOrNull()
@@ -88,6 +93,7 @@ object TasteProfiles {
         recentlyPlayed: List<Song> = emptyList(),
         seedCount: Int = 4,
         rotationSize: Int = 12,
+        seedPoolSize: Int = seedCount,
     ): TasteProfile {
         val likedIds = liked.map { it.id }.toSet()
         val playedIds = buildSet {
@@ -154,7 +160,8 @@ object TasteProfiles {
             .sortedByDescending { it.value }
             .mapNotNull { songs[it.key] }
 
-        val seeds = capPerArtist(ranked, MAX_SEEDS_PER_ARTIST).take(seedCount)
+        val seedPool = capPerArtist(ranked, MAX_SEEDS_PER_ARTIST).take(maxOf(seedCount, seedPoolSize))
+        val seeds = seedPool.take(seedCount)
         // "Listen again" must only offer things actually heard before, never untouched likes.
         val rotation = capPerArtist(ranked.filter { it.id in playedIds }, MAX_ROTATION_PER_ARTIST)
             .take(rotationSize)
@@ -170,6 +177,7 @@ object TasteProfiles {
             heavyRotation = rotation,
             knownSongIds = known,
             hasHistory = lifetime.totalPlays >= MIN_PLAYS_FOR_HISTORY,
+            seedPool = seedPool,
         )
     }
 

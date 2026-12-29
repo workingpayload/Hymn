@@ -110,6 +110,12 @@ class HomeViewModel @Inject constructor(
     /** The day's mixes, by the anchor tracks they were grown from. */
     private var mixCache: Pair<List<String>, List<DailyMix>>? = null
 
+    /**
+     * Pull-to-refreshes so far. Each one moves the rotating shelves on to their next window of
+     * seeds and artists, so asking for something new actually gets something new.
+     */
+    private var spin = 0
+
     /** Followed artists' pages fetched for this build, by id, reused when paging. */
     private val artistPageCache = HashMap<String, Artist>()
 
@@ -154,6 +160,7 @@ class HomeViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             _refreshing.value = true
+            spin++
             // The page is already populated, so publishing a local-only feed here would visibly
             // tear the shelves down and rebuild them. Swap in the finished feed instead.
             build(showLocalFirst = false)
@@ -259,11 +266,14 @@ class HomeViewModel @Inject constructor(
 
         val shown = local.sections.songIds().toMutableSet()
         profile = local.profile
-        val network = runCatching { buildNetwork(local.profile, local.followed, shown) }
+        // Which followed artists get a song shelf rotates through the closest few, day by day.
+        val seedArtists = DailyRotation.pick(local.followed.take(RELEASE_ARTIST_COUNT), SEED_COUNT, spin = spin)
+        val network = runCatching { buildNetwork(local.profile, local.followed, seedArtists, shown) }
             .getOrDefault(NetworkFeed())
 
         // Artists already given a shelf on the first page are not offered again while paging.
-        pendingArtists = local.followed.drop(SEED_COUNT)
+        val seedArtistIds = seedArtists.mapTo(HashSet()) { it.id }
+        pendingArtists = local.followed.filterNot { it.id in seedArtistIds }
 
         _state.value = if (network.sections.isEmpty()) {
             // Nothing came back from the catalog. Pad the local shelves with anything else that
@@ -296,7 +306,12 @@ class HomeViewModel @Inject constructor(
             sections += HomeSection(title, fresh.map { HomeItem.SongItem(it) })
         }
 
-        addSongs(context.getString(R.string.shelf_listen_again), profile.heavyRotation)
+        // The listener's most-played, but a different slice of them each day and on each refresh,
+        // so "Listen again" doesn't open on the same dozen tracks forever.
+        addSongs(
+            context.getString(R.string.shelf_listen_again),
+            DailyRotation.pick(profile.heavyRotation, SHELF_SIZE, spin = spin),
+        )
 
         // Tracks that were once on repeat and then went quiet. Worth resurfacing precisely
         // because every other shelf is biased towards what is already in rotation.
@@ -327,6 +342,7 @@ class HomeViewModel @Inject constructor(
     private suspend fun buildNetwork(
         localProfile: TasteProfile,
         followed: List<Artist>,
+        seedArtists: List<Artist>,
         shown: MutableSet<String>,
     ): NetworkFeed = coroutineScope {
         // With YouTube personalisation on, the account's play history sharpens the profile; it is
@@ -338,14 +354,27 @@ class HomeViewModel @Inject constructor(
             runCatching { buildProfile(followed, accountHistory) }.getOrDefault(localProfile)
         }
         this@HomeViewModel.profile = profile
-        val seedArtists = followed.take(SEED_COUNT)
-        // More follows are looked up than get a song shelf, so new releases cover a wider circle.
+        // More follows are looked up than get a song shelf (seedArtists are among these), so new
+        // releases cover a wider circle.
         val releaseArtists = followed.take(RELEASE_ARTIST_COUNT)
+
+        // The seeds rotate through the listener's deeper pool of favourites rather than always
+        // being the top few, which is what kept these shelves showing the same songs every day.
+        // The first one gets its own "More like" shelf; the rest feed "Recommended".
+        val rotatingSeeds = DailyRotation.pick(profile.seedPool, SEED_COUNT + 1, spin = spin)
+        val likeSeed = rotatingSeeds.firstOrNull()
+        val recommendSeeds = rotatingSeeds.drop(1).ifEmpty { rotatingSeeds }
+        val usedSeedIds = rotatingSeeds.mapTo(HashSet()) { it.id }
 
         val mixesAsync = async { buildMixes(profile) }
 
         val discoverAsync = async {
-            val seeds = DailyRotation.pick(profile.discoveryPool(), DISCOVER_SEEDS)
+            val pool = profile.discoveryPool()
+            val seeds = DailyRotation.pick(
+                pool.filterNot { it.id in usedSeedIds }.ifEmpty { pool },
+                DISCOVER_SEEDS,
+                spin = spin,
+            )
             if (seeds.isEmpty()) {
                 emptyList()
             } else {
@@ -354,20 +383,19 @@ class HomeViewModel @Inject constructor(
             }
         }
         val recommendedAsync = async {
-            if (profile.seeds.isEmpty()) {
+            if (recommendSeeds.isEmpty()) {
                 emptyList()
             } else {
                 // Ask for more than fits: ranking and de-duplication both discard candidates.
-                runCatching { repository.recommendations(profile.seeds, SHELF_SIZE * 2) }
+                runCatching { repository.recommendations(recommendSeeds, SHELF_SIZE * 2) }
                     .getOrDefault(emptyList())
             }
         }
         val relatedAsync = async {
-            val seed = profile.topSeed
-            if (seed == null) {
+            if (likeSeed == null) {
                 emptyList()
             } else {
-                runCatching { repository.relatedTo(seed.id) }.getOrDefault(emptyList())
+                runCatching { repository.relatedTo(likeSeed.id) }.getOrDefault(emptyList())
             }
         }
         val artistPagesAsync = async {
@@ -438,7 +466,7 @@ class HomeViewModel @Inject constructor(
             ),
         )
 
-        profile.topSeed?.let { seed ->
+        likeSeed?.let { seed ->
             val titleRes =
                 if (profile.hasHistory) R.string.home_more_like else R.string.home_because_you_liked
             addSongs(
@@ -456,7 +484,8 @@ class HomeViewModel @Inject constructor(
         addSongs(
             context.getString(R.string.shelf_from_followed_artists),
             ShelfRanker.rank(
-                artistPages.flatMap { it.topSongs.take(ARTIST_PICKS) },
+                // A different few of each artist's top songs each day, not always their first four.
+                artistPages.flatMap { DailyRotation.pick(it.topSongs, ARTIST_PICKS, spin = spin) },
                 profile,
                 SHELF_SIZE,
                 exclude = shown,
@@ -497,8 +526,10 @@ class HomeViewModel @Inject constructor(
     }
 
     /**
-     * Today's daily mixes, each grown from a different favourite. One request per mix; the result
-     * is kept while the day's anchors stay the same, so a refresh doesn't fetch them again.
+     * Today's daily mixes, each grown from a different favourite. Two hops per mix (the anchor's
+     * related tracks, then those of its closest match) give each mix enough of its own material
+     * once tracks shared between anchors are split up; the result is kept while the day's anchors
+     * stay the same, so a refresh doesn't fetch them again.
      */
     private suspend fun buildMixes(profile: TasteProfile): List<DailyMix> = coroutineScope {
         val anchors = DailyMixes.anchors(profile, MIX_COUNT)
@@ -506,12 +537,21 @@ class HomeViewModel @Inject constructor(
         val key = anchors.map { it.id }
         mixCache?.takeIf { it.first == key }?.let { return@coroutineScope it.second }
 
-        val mixes = anchors
-            .map { seed -> async { runCatching { repository.relatedTo(seed.id) }.getOrDefault(emptyList()) } }
-            .awaitAll()
-            .mapIndexedNotNull { index, related ->
-                DailyMixes.assemble(number = index + 1, seed = anchors[index], related = related, limit = MIX_SIZE)
+        val anchorIds = key.toHashSet()
+        val related = anchors
+            .map { seed ->
+                async {
+                    val first = runCatching { repository.relatedTo(seed.id) }
+                        .getOrDefault(emptyList())
+                        .filter { it.id !in anchorIds }
+                    val branch = first.firstOrNull()
+                        ?.let { next -> runCatching { repository.relatedTo(next.id) }.getOrDefault(emptyList()) }
+                        .orEmpty()
+                    (first + branch).distinctBy { it.id }
+                }
             }
+            .awaitAll()
+        val mixes = DailyMixes.assembleAll(anchors, related, MIX_SIZE)
             .takeIf { it.size >= MIN_MIXES }
             .orEmpty()
         if (mixes.isNotEmpty()) mixCache = key to mixes
@@ -577,7 +617,8 @@ class HomeViewModel @Inject constructor(
             // Plays from YouTube Music on other devices count too, after this device's own.
             recentlyPlayed = (recentlyPlayedAsync.await() + accountHistory).distinctBy { it.id },
             seedCount = SEED_COUNT,
-            rotationSize = SHELF_SIZE,
+            rotationSize = ROTATION_POOL,
+            seedPoolSize = SEED_POOL,
         )
     }
 
@@ -612,6 +653,12 @@ class HomeViewModel @Inject constructor(
     companion object {
         private const val SEED_COUNT = 4
         private const val SHELF_SIZE = 12
+
+        /** Favourites (one per artist) that the shelf seeds rotate through. */
+        private const val SEED_POOL = 16
+
+        /** Most-played tracks that "Listen again" rotates a shelf's worth out of. */
+        private const val ROTATION_POOL = SHELF_SIZE * 2
 
         /** Daily mixes per day, and the fewest worth a row; each one is a request. */
         private const val MIX_COUNT = 4

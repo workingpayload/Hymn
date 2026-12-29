@@ -53,4 +53,36 @@ class DailyMixesTest {
         val seed = song("s", "Arijit Singh")
         assertNull(DailyMixes.assemble(number = 1, seed = seed, related = listOf(song("x", "Atif Aslam")), limit = 30))
     }
+
+    @Test
+    fun `mixes from anchors with overlapping related lists share no songs and no covers`() {
+        val anchors = listOf(song("a", "Arijit Singh"), song("b", "Atif Aslam"))
+        // Both anchors get the same related list, as close favourites often do.
+        val shared = List(20) { song("s$it", "Artist $it") }
+
+        val mixes = DailyMixes.assembleAll(anchors, listOf(shared, shared), limit = 30)
+
+        assertEquals(listOf(1, 2), mixes.map { it.number })
+        assertEquals(listOf("a", "b"), mixes.map { it.songs.first().id })
+        val first = mixes[0].songs.map { it.id }.toSet()
+        val second = mixes[1].songs.map { it.id }.toSet()
+        assertTrue(first.intersect(second).isEmpty())
+        assertEquals(10, first.size - 1)
+        assertTrue(mixes[0].covers.intersect(mixes[1].covers.toSet()).isEmpty())
+    }
+
+    @Test
+    fun `a mix that runs short is dropped and the rest are renumbered`() {
+        val anchors = listOf(song("a", "A"), song("b", "B"), song("c", "C"))
+        val related = listOf(
+            List(10) { song("x$it", "X$it") },
+            emptyList(),
+            List(10) { song("y$it", "Y$it") },
+        )
+
+        val mixes = DailyMixes.assembleAll(anchors, related, limit = 30)
+
+        assertEquals(listOf(1, 2), mixes.map { it.number })
+        assertEquals(listOf("a", "c"), mixes.map { it.songs.first().id })
+    }
 }

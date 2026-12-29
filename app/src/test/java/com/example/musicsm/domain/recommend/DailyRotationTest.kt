@@ -57,6 +57,16 @@ class DailyRotationTest {
     }
 
     @Test
+    fun `each refresh moves on to the next window instead of repeating the current one`() {
+        val day = 20_000L
+        val first = DailyRotation.pick(pool, count = 3, epochDay = day, spin = 0)
+        val second = DailyRotation.pick(pool, count = 3, epochDay = day, spin = 1)
+
+        assertTrue(first.intersect(second.toSet()).isEmpty())
+        assertEquals(second, DailyRotation.pick(pool, count = 3, epochDay = day, spin = 1))
+    }
+
+    @Test
     fun `empty pools and empty shelves are handled`() {
         assertTrue(DailyRotation.pick(emptyList<String>(), count = 3, epochDay = 1L).isEmpty())
         assertTrue(DailyRotation.pick(pool, count = 0, epochDay = 1L).isEmpty())
